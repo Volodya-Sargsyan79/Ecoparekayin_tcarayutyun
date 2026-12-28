@@ -19,6 +19,7 @@ from django.utils.dateparse import parse_datetime
 from .permissions import IsAdmin, IsAllUsers, IsForEmployee, IsForShiftAdd, IsForShiftInformationsAdd
 from datetime import timedelta
 from django.utils import timezone
+from django.db.models import Sum
 
 class GetMe(APIView):
     def get(self, request):
@@ -597,6 +598,7 @@ def start_lunch(request):
             status=400,
         )
 
+    # Միաժամանակ երկու ակտիվ ընդմիջում չի թույլատրվում
     active_lunch = LunchTime.objects.filter(
         shift_id=shift_id,
         end_lanch__isnull=True,
@@ -611,11 +613,46 @@ def start_lunch(request):
             status=400,
         )
 
+    total_limit = settings.LUNCH_TOTAL_LIMIT_MINUTES
+
+    # Հաշվում ենք այս հերթափոխում արդեն օգտագործված ընդհանուր րոպեները
+    used_minutes = (
+        LunchTime.objects.filter(
+            shift_id=shift_id,
+            end_lanch__isnull=False,
+        ).aggregate(
+            total=Sum("duration")
+        )["total"]
+        or 0
+    )
+
+    remaining_minutes = total_limit - used_minutes
+
+    # Եթե ամբողջ սահմանաչափն արդեն օգտագործվել է
+    if remaining_minutes <= 0:
+        return JsonResponse(
+            {
+                "error": "Ընդմիջման ամբողջ ժամանակն արդեն օգտագործվել է",
+                "total_limit": total_limit,
+                "used_minutes": used_minutes,
+                "remaining_minutes": 0,
+            },
+            status=400,
+        )
+
     current_datetime = timezone.localtime()
-    auto_end_datetime = current_datetime + timedelta(minutes=5)
+
+    # Ավտոմատ ավարտը դրվում է միայն մնացած ժամանակով
+    auto_end_datetime = (
+        current_datetime
+        + timedelta(minutes=remaining_minutes)
+    )
+
     lunch = LunchTime.objects.create(
         shift_id=shift_id,
-        start_lanch=current_datetime.time().replace(microsecond=0),
+        start_lanch=current_datetime.time().replace(
+            microsecond=0
+        ),
         auto_end_at=auto_end_datetime,
     )
 
@@ -627,6 +664,9 @@ def start_lunch(request):
             "auto_end_at": timezone.localtime(
                 lunch.auto_end_at
             ).strftime("%Y-%m-%d %H:%M:%S"),
+            "total_limit": total_limit,
+            "used_minutes": used_minutes,
+            "remaining_minutes": remaining_minutes,
             "duration": None,
         }
     )
