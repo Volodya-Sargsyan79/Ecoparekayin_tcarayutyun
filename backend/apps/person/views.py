@@ -15,7 +15,7 @@ from django.http import JsonResponse
 from .models import InformationForShift, ShiftDayInfo, LunchTime, Camera, UserAccess
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_datetime, parse_date
 from .permissions import IsAdmin, IsAllUsers, IsForEmployee, IsForShiftAdd, IsForShiftInformationsAdd
 from datetime import timedelta
 from django.utils import timezone
@@ -277,9 +277,15 @@ class GetStationShiftList(APIView):
 class FilterStationShift(APIView):
     permission_classes = [IsAuthenticated, IsAllUsers]
     def get(self, request):
-        id = request.GET.get('id') or ''
-        date_from = request.GET.get('date_from') or ''
-        date_to = request.GET.get('date_to') or ''
+        id = request.GET.get('id')
+        date_from = parse_date(request.GET.get('date_from') or '')
+        date_to = parse_date(request.GET.get('date_to') or '') or date_from
+
+        if not id or not date_from or not date_to:
+            return Response(
+                {'error': 'Տեղամասը և ամսաթվերը պարտադիր են'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         try:
             cursor = connection.cursor()
@@ -539,9 +545,17 @@ class AddShiftDayInfo(APIView):
     permission_classes = [IsAuthenticated, IsForShiftInformationsAdd]
     def post(self, request):
         precinct_id = request.data.get('precinct')
+        registration_day = request.data.get('registration_day')
         pdf_file = request.FILES.get('PDF')
 
         try:
+            parsed_registration_day = parse_date(registration_day) if registration_day else None
+            if registration_day and not parsed_registration_day:
+                return Response(
+                    {'error': 'Ամսաթվի ձևաչափը սխալ է'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
             instance = ShiftDayInfo(
                 precinct_id=precinct_id
             )
@@ -550,6 +564,10 @@ class AddShiftDayInfo(APIView):
                 instance.pdf_file = pdf_file
             
             instance.save()
+
+            if parsed_registration_day:
+                instance.registration_day = parsed_registration_day
+                instance.save(update_fields=['registration_day'])
             
             return Response({
                 "message": "Info for shift added successfully",
@@ -563,15 +581,21 @@ class GetShiftDayInfo(APIView):
     permission_classes = [IsAuthenticated, IsAllUsers]
     def get(self, request):
         id = request.GET.get('id')
+        date = request.GET.get('date')
 
         try:
             cursor = connection.cursor()
             sql = '''
                 SELECT * FROM person_shiftdayinfo
-                WHERE person_shiftdayinfo.precinct_id = %s 
-                AND person_shiftdayinfo.registration_day = CURRENT_DATE;;
+                WHERE person_shiftdayinfo.precinct_id = %s
             '''
-            cursor.execute(sql, [id])
+            params = [id]
+            if date:
+                sql += ' AND person_shiftdayinfo.registration_day = %s'
+                params.append(date)
+            else:
+                sql += ' AND person_shiftdayinfo.registration_day = CURRENT_DATE'
+            cursor.execute(sql, params)
             columns = [col[0] for col in cursor.description]
             results = [
                 dict(zip(columns, row)) for row in cursor.fetchall()

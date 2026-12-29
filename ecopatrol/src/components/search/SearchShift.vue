@@ -4,17 +4,9 @@
         <div class="columns is-vcentered mb-4">
             <div class="column is-narrow">
                 <div class="field">
-                    <label class="label is-small">Սկիզբ</label>
+                    <label class="label is-small">Ամսաթիվ</label>
                     <div class="control">
-                        <input class="input" type="date" v-model="dateFrom" />
-                    </div>
-                </div>
-            </div>
-            <div class="column is-narrow">
-                <div class="field">
-                    <label class="label is-small">Ավարտ</label>
-                    <div class="control">
-                        <input class="input" type="date" v-model="dateTo" />
+                        <input class="input" type="date" v-model="date" />
                     </div>
                 </div>
             </div>
@@ -58,6 +50,45 @@
                 </div>
             </div>
         </div>
+        <div v-if="dayInfo.length > 0" class="columns">
+            <div class="column">
+                <h3 class="title is-5 has-text-centered mb-4">Օրվա վերաբերյալ տեղեկատվություն</h3>
+                <div class="box mb-3" v-for="(value, index) in dayInfo" :key="index">
+                    <a
+                        v-if="value.pdf_file"
+                        :href="`http://${$hostname}:8000/media/${value.pdf_file}`"
+                        target="_blank"
+                        class="button is-link is-small"
+                    >
+                        📄 Բացել PDF
+                    </a>
+                </div>
+            </div>
+        </div>
+        <div v-else-if="hasSearched" class="columns">
+            <div class="column">
+                <h3 class="title is-5 has-text-centered mb-4">Օրվա վերաբերյալ տեղեկատվություն</h3>
+                <div class="field">
+                    <label class="label">PDF ֆայլ</label>
+                    <div class="control">
+                        <input
+                            ref="pdfInput"
+                            type="file"
+                            accept=".pdf"
+                            @change="form.PDF = $event.target.files[0]"
+                        />
+                    </div>
+                </div>
+                <button
+                    v-if="form.PDF"
+                    type="button"
+                    class="button is-primary is-medium"
+                    @click="saveDayInfo"
+                >
+                    Պահպանել
+                </button>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -69,9 +100,13 @@
         name: "SearchShift",
         data() {
             return {
-                dateFrom: '',
-                dateTo: '',
+                date: '',
                 precinct_id: '',
+                dayInfo: [],
+                hasSearched: false,
+                form: {
+                    PDF: null
+                }
             }
         },
         components: {
@@ -108,22 +143,75 @@
         },
         methods: {
             async search() {
+                if (!this.precinct_id || !this.date) {
+                    alert('Խնդրում ենք ընտրել ամսաթիվը և տեղամասը։')
+                    return
+                }
                 try {
-                    const res = await axios.get('/api/ecopatrol/filterstationshift/', {
-                        params: {
-                            id: this.precinct_id || undefined,  // կամ քո param-ը
-                            date_from: this.dateFrom || undefined,
-                            date_to: this.dateTo || undefined,
-                        }
-                    })
-                    this.$store.state.user.stationshif = res.data
+                    const [shiftRes, dayInfoRes] = await Promise.all([
+                        axios.get('/api/ecopatrol/filterstationshift/', {
+                            params: {
+                                id: this.precinct_id || undefined,
+                                date_from: this.date || undefined,
+                                date_to: this.date || undefined,
+                            }
+                        }),
+                        axios.get('/api/ecopatrol/getshiftdayinfo/', {
+                            params: {
+                                id: this.precinct_id || undefined,
+                                date: this.date || undefined,
+                            }
+                        })
+                    ])
+                    this.$store.state.user.stationshif = shiftRes.data
+                    this.dayInfo = dayInfoRes.data
+                    this.hasSearched = true
                 } catch (err) {
                     console.error(err)
                 }
             },
+            async saveDayInfo() {
+                if (!this.form.PDF) {
+                    alert('Խնդրում ենք ընտրել PDF ֆայլ։')
+                    return
+                }
+                if (!this.precinct_id || !this.date) {
+                    alert('Խնդրում ենք ընտրել ամսաթիվը և տեղամասը։')
+                    return
+                }
+
+                const formData = new FormData()
+                formData.append('precinct', this.precinct_id)
+                formData.append('registration_day', this.date)
+                formData.append('PDF', this.form.PDF)
+
+                try {
+                    await axios.post('/api/ecopatrol/addshiftdayinfo/', formData)
+                    const res = await axios.get('/api/ecopatrol/getshiftdayinfo/', {
+                        params: {
+                            id: this.precinct_id,
+                            date: this.date,
+                        }
+                    })
+                    this.dayInfo = res.data
+                    this.form.PDF = null
+                    if (this.$refs.pdfInput) {
+                        this.$refs.pdfInput.value = ''
+                    }
+                } catch (err) {
+                    alert(
+                        err.response?.data?.error ||
+                        'Տեղի է ունեցել սխալ։'
+                    )
+                    console.error(err)
+                }
+            },
             clear() {
-                this.dateFrom = ''
-                this.dateTo = ''
+                this.date = ''
+                this.precinct_id = ''
+                this.dayInfo = []
+                this.hasSearched = false
+                this.form.PDF = null
             }
         }
     };
